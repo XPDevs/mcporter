@@ -193,7 +193,8 @@ class LuaToJavaTest(unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         self.assertIn("lua2java:", stdout)
         for name in ("Facts.java", "LuaRuntime.java", "LuaTable.java",
-                     "LuaFunction.java", "Cell.java", "LuaError.java"):
+                     "LuaFunction.java", "Cell.java", "LuaError.java",
+                     "LuaCoroutine.java"):
             self.assertTrue(os.path.isfile(os.path.join(out, name)), name)
         with open(os.path.join(out, "Facts.java"), encoding="utf-8") as fh:
             java = fh.read()

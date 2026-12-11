@@ -346,6 +346,13 @@ class TranslatorTest(unittest.TestCase):
                        "arraylen", "static", "construct", "register", "is_true"):
             self.assertIn(f"function jvm.{helper}", src)
 
+    def test_class_module_reuses_the_shared_runtime(self):
+        # The runtime is emitted once (logic/jvm.lua); a class module only
+        # fetches it.  Inlining it per class turned a 660 KB jar into 5.5 MB.
+        self.assertNotIn("function jvm.", self.source)
+        self.assertIn('rawget(_G, "__mcporter_jvm")', self.source)
+        self.assertIn("pcall(require, \"logic.jvm\")", self.source)
+
     def test_class_module_shape(self):
         self.assertIn("local TestSubject = {}", self.source)
         self.assertIn('TestSubject.__type = "TestSubject"', self.source)

@@ -63,9 +63,11 @@ See [The Java ↔ Lua translator](#the-java--lua-translator).
 - **Java → Lua translator.** A full JVM class-file parser and bytecode
   decoder, CFG builder and control-flow structurer. It emits real `if` /
   `while` / `switch` Lua where the shape is provable, a correct state machine
-  where it is not, plus `logic/jvm.lua` with the JVM semantics the code needs
-  (0-based bounds-checked arrays, integer division, `StringBuilder`, boxing,
-  `try/catch`, lambdas).
+  where it is not, plus **one** `logic/jvm.lua` with the JVM semantics the code
+  needs (0-based bounds-checked arrays, integer division, `StringBuilder`,
+  boxing, `try/catch`, lambdas). Every class module loads that shared table, so
+  a 657 KB jar (385 classes) becomes 4.0 MB, not 5.4 MB with the runtime copied
+  into every file.
 - **Lua → Java translator.** A full Lua 5.1–5.4 lexer and parser and an
   emitter that produces self-contained Java 8 sources with Lua semantics
   (`Cell`-boxed locals so closures share upvalues, `Object[]` multiple returns,
@@ -268,9 +270,11 @@ the result actually runs.
 ### Java → Lua
 
 Input: a `.class` file, a `.jar`/`.zip` (all classes inside), or a folder of
-classes. Output: one readable Lua module per class, `jvm.lua` (the shared
-runtime) and `init.lua` (a loader that works as a Luanti `init.lua` or with
-plain `dofile`).
+classes. Output: one readable Lua module per class, a single `jvm.lua` (the
+shared runtime, about 21 KB, loaded once) and `init.lua` (a loader that works
+as a Luanti `init.lua` or with plain `dofile`). A class module carries no copy
+of the runtime: it fetches `_G.__mcporter_jvm` and can fall back to the host
+loader, `require("logic.jvm")`, or the `jvm.lua` next to itself.
 
 | Stage | What happens |
 | --- | --- |
@@ -330,10 +334,19 @@ Java 8, no dependencies.
 | metatables | `__index`, `__newindex`, `__call`, `__add` … `__unm`, `__concat`, `__len`, `__eq`, `__lt`, `__le`, `__tostring`, `__metatable`, `__pairs` |
 | `goto` | `continue` for the loop idiom, a labelled `switch (pc)` state machine otherwise |
 | standard library | `string` (with a Lua pattern engine), `table`, `math`, `os`, `io.write`, `pcall`, `xpcall`, `select`, `pairs`, `ipairs`, `next`, `rawget` … |
+| coroutine | `LuaCoroutine` — `create`, `resume`, `yield`, `wrap`, `status`, `running`, `isyieldable`, `close`, each coroutine on its own daemon thread |
+| `utf8` | `char`, `len`, `codepoint`, `offset`, `codes`, `charpattern` (code points, because strings are Java strings) |
 
 Every Lua local becomes a `Cell`, so a closure and its parent share the same
 variable, exactly like a Lua upvalue. That is also what makes the `and`/`or`
 `Supplier` lambdas legal Java.
+
+Coroutines are stackful: `yield` can happen inside a helper, a metamethod or a
+`pcall`, so no source rewriting can suspend the call. The runtime therefore
+runs each coroutine on its own daemon thread and passes values over two
+one-slot queues; `resume` returns `true, ...` or `false, error`, `wrap`
+re-raises, `status` reports `suspended`/`running`/`normal`/`dead`, and
+`close` unwinds the thread.
 
 Example. This Lua:
 
@@ -396,9 +409,13 @@ invent things that do not exist on the other side:
   including labels inside a `repeat` body. A `goto` to a label that does not
   exist is reported (Lua rejects it too).
 - `local x <close>` is reported; finalisation is not translated.
-- `coroutine`, `require`, `io.open` and the `utf8` library are not implemented
-  in the runtime; calls raise a Lua error at run time. `io.write`, `os.time`,
-  `os.clock`, `os.date` and `os.difftime` are implemented.
+- `require`, `io.open` and `debug` are not implemented in the runtime; calls
+  raise a Lua error at run time. `io.write`, `os.time`, `os.clock`, `os.date`,
+  `os.difftime`, `os.getenv`, `os.remove`, `os.rename`, `os.tmpname`,
+  `coroutine.*` and the whole `utf8` library are implemented.
+- `coroutine.yield` works across `pcall` and Java helpers (it is thread based),
+  which is more permissive than Lua, where a C boundary blocks a yield.
+- `utf8` counts code points, not UTF-8 bytes, because strings are Java strings.
 - Runtime error messages have no `file:line:` prefix or stack trace.
 
 ### Verifying a translation
@@ -424,7 +441,7 @@ mcporter/
   recipes.py             recipe + tag translation
   loot.py                loot-table -> node drop translation
   classfile.py           JVM .class parser (constant pool, Code attribute)
-  j2l.py                 JVM bytecode -> Lua (CFG, structuring, jvm.lua runtime)
+  j2l.py                 JVM bytecode -> Lua (CFG, structuring, shared jvm.lua)
   lua_ast.py             the Lua AST shared by the parser and the emitter
   luaparse.py            full Lua 5.1-5.4 lexer and parser
   l2j.py                 Lua AST -> Java 8 sources

@@ -137,7 +137,7 @@ def translate_lua_files(paths: Iterable[str], outdir: str, package: str = "",
             translation.files = {k: v for k, v in translation.files.items()
                                  if not k.endswith(("LuaRuntime.java", "LuaTable.java",
                                                     "LuaFunction.java", "Cell.java",
-                                                    "LuaError.java"))}
+                                                    "LuaError.java", "LuaCoroutine.java"))}
         _write_files(translation.files, outdir)
         runtime_written = True
         results.append(translation)

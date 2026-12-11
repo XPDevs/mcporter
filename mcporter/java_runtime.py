@@ -337,6 +337,9 @@ public final class LuaRuntime {
         if (v instanceof LuaFunction) {
             return "function";
         }
+        if (v instanceof LuaCoroutine) {
+            return "thread";
+        }
         return "userdata";
     }
 
@@ -1077,6 +1080,8 @@ public final class LuaRuntime {
     public static final LuaTable MATH_LIB = new LuaTable();
     public static final LuaTable OS_LIB = new LuaTable();
     public static final LuaTable IO_LIB = new LuaTable();
+    public static final LuaTable COROUTINE_LIB = new LuaTable();
+    public static final LuaTable UTF8_LIB = new LuaTable();
 
     private static void reg(LuaTable lib, String name, LuaFunction f) {
         lib.put(name, f);
@@ -1148,6 +1153,15 @@ public final class LuaRuntime {
                     + "' (function expected, got " + type(v) + ")");
         }
         return (LuaFunction) v;
+    }
+
+    private static LuaCoroutine checkCoroutine(Object[] a, int i, String fname) {
+        Object v = arg(a, i);
+        if (!(v instanceof LuaCoroutine)) {
+            throw new LuaError("bad argument #" + (i + 1) + " to '" + fname
+                    + "' (coroutine expected, got " + type(v) + ")");
+        }
+        return (LuaCoroutine) v;
     }
 
     static {
@@ -1818,6 +1832,221 @@ public final class LuaRuntime {
             }
         }));
         GLOBALS.put("io", IO_LIB);
+
+        // ---- os: the parts that do not need a shell --------------------
+        reg(OS_LIB, "getenv", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                return new Object[] {System.getenv(checkString(a, 0, "getenv"))};
+            }
+        }));
+        reg(OS_LIB, "remove", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                java.io.File f = new java.io.File(checkString(a, 0, "remove"));
+                try {
+                    if (f.delete()) {
+                        return new Object[] {Boolean.TRUE};
+                    }
+                    return new Object[] {null, f.exists()
+                            ? "cannot remove file" : "No such file or directory"};
+                } catch (SecurityException e) {
+                    return new Object[] {null, String.valueOf(e)};
+                }
+            }
+        }));
+        reg(OS_LIB, "rename", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                java.io.File from = new java.io.File(checkString(a, 0, "rename"));
+                java.io.File to = new java.io.File(checkString(a, 1, "rename"));
+                try {
+                    if (from.renameTo(to)) {
+                        return new Object[] {Boolean.TRUE};
+                    }
+                    return new Object[] {null, "cannot rename file"};
+                } catch (SecurityException e) {
+                    return new Object[] {null, String.valueOf(e)};
+                }
+            }
+        }));
+        reg(OS_LIB, "tmpname", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                try {
+                    java.io.File f = java.io.File.createTempFile("lua", ".tmp");
+                    f.deleteOnExit();
+                    return new Object[] {f.getAbsolutePath()};
+                } catch (java.io.IOException e) {
+                    throw new LuaError("cannot create temporary file: " + e);
+                }
+            }
+        }));
+
+        // ---- coroutine -------------------------------------------------
+        reg(COROUTINE_LIB, "create", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                return new Object[] {new LuaCoroutine(checkFunction(a, 0, "create"))};
+            }
+        }));
+        reg(COROUTINE_LIB, "resume", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                LuaCoroutine co = checkCoroutine(a, 0, "resume");
+                Object[] rest = a.length > 1
+                        ? Arrays.copyOfRange(a, 1, a.length) : new Object[0];
+                return co.resume(rest);
+            }
+        }));
+        reg(COROUTINE_LIB, "yield", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                LuaCoroutine co = LuaCoroutine.current();
+                if (co == null) {
+                    throw new LuaError("attempt to yield from outside a coroutine");
+                }
+                return co.yieldValues(a);
+            }
+        }));
+        reg(COROUTINE_LIB, "wrap", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                final LuaCoroutine co = new LuaCoroutine(checkFunction(a, 0, "wrap"));
+                return new Object[] {new LuaFunction() {
+                    @Override
+                    public Object[] invoke(Object[] args) {
+                        Object[] r = co.resume(args);
+                        if (!truthy(r[0])) {
+                            throw new LuaError(r.length > 1
+                                    ? r[1] : "cannot resume dead coroutine");
+                        }
+                        Object[] out = new Object[r.length - 1];
+                        System.arraycopy(r, 1, out, 0, out.length);
+                        return out;
+                    }
+                }};
+            }
+        }));
+        reg(COROUTINE_LIB, "status", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                return new Object[] {checkCoroutine(a, 0, "status").status()};
+            }
+        }));
+        reg(COROUTINE_LIB, "running", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                LuaCoroutine co = LuaCoroutine.current();
+                return new Object[] {co, Boolean.valueOf(co == null)};
+            }
+        }));
+        reg(COROUTINE_LIB, "isyieldable", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                return new Object[] {Boolean.valueOf(LuaCoroutine.current() != null)};
+            }
+        }));
+        reg(COROUTINE_LIB, "close", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                return new Object[] {Boolean.valueOf(
+                        checkCoroutine(a, 0, "close").close())};
+            }
+        }));
+        GLOBALS.put("coroutine", COROUTINE_LIB);
+
+        // ---- utf8 (works on code points: strings are Java strings) ------
+        reg(UTF8_LIB, "char", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < a.length; i++) {
+                    sb.appendCodePoint((int) checkNumber(a, i, "char"));
+                }
+                return new Object[] {sb.toString()};
+            }
+        }));
+        reg(UTF8_LIB, "len", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                String s = checkString(a, 0, "len");
+                int total = s.codePointCount(0, s.length());
+                int i = normalizeIndex(total, optInt(a, 1, 1, "len"));
+                int j = a.length > 2 && a[2] != null
+                        ? normalizeIndex(total, optInt(a, 2, total, "len")) : total;
+                if (i < 1 || i > total + 1 || j > total) {
+                    return new Object[] {null, Double.valueOf(Math.max(0, i))};
+                }
+                return new Object[] {Double.valueOf(Math.max(0, j - i + 1))};
+            }
+        }));
+        reg(UTF8_LIB, "codepoint", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                String s = checkString(a, 0, "codepoint");
+                int total = s.codePointCount(0, s.length());
+                int i = normalizeIndex(total, optInt(a, 1, 1, "codepoint"));
+                int j = a.length > 2 && a[2] != null
+                        ? normalizeIndex(total, optInt(a, 2, i, "codepoint")) : i;
+                java.util.ArrayList<Object> out = new java.util.ArrayList<Object>();
+                for (int k = i; k <= j; k++) {
+                    if (k < 1 || k > total) {
+                        break;
+                    }
+                    out.add(Double.valueOf(s.codePointAt(s.offsetByCodePoints(0, k - 1))));
+                }
+                return out.toArray();
+            }
+        }));
+        reg(UTF8_LIB, "offset", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                String s = checkString(a, 0, "offset");
+                int n = (int) checkNumber(a, 1, "offset");
+                int total = s.codePointCount(0, s.length());
+                int i;
+                if (a.length > 2 && a[2] != null) {
+                    i = normalizeIndex(total, (int) checkNumber(a, 2, "offset"));
+                } else {
+                    i = n >= 0 ? 1 : total + 1;
+                }
+                int pos;
+                if (n > 0) {
+                    pos = i + n - 1;
+                } else if (n == 0) {
+                    return new Object[] {i >= 1 && i <= total
+                            ? Double.valueOf(i) : null};
+                } else {
+                    pos = i + n;
+                }
+                return new Object[] {pos >= 1 && pos <= total + 1
+                        ? Double.valueOf(pos) : null};
+            }
+        }));
+        reg(UTF8_LIB, "codes", nat(new NativeBody() {
+            @Override
+            public Object[] apply(Object[] a) {
+                final String s = checkString(a, 0, "codes");
+                final int total = s.codePointCount(0, s.length());
+                LuaFunction iter = nat(new NativeBody() {
+                    @Override
+                    public Object[] apply(Object[] it) {
+                        int pos = (int) asNumber(it[1], "codes") + 1;
+                        if (pos > total) {
+                            return new Object[] {null};
+                        }
+                        int idx = s.offsetByCodePoints(0, pos - 1);
+                        return new Object[] {Double.valueOf(pos),
+                                Double.valueOf(s.codePointAt(idx))};
+                    }
+                });
+                return new Object[] {iter, s, Double.valueOf(0)};
+            }
+        }));
+        UTF8_LIB.put("charpattern", ".");
+        GLOBALS.put("utf8", UTF8_LIB);
+
         reg(GLOBALS, "collectgarbage", nat(new NativeBody() {
             @Override
             public Object[] apply(Object[] a) {
@@ -2559,8 +2788,202 @@ _PATTERN = r'''
     }
 '''
 
+_LUA_COROUTINE = r'''__PACKAGE_DECL__import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+
+/**
+ * A Lua coroutine, implemented on a real Java thread.
+ *
+ * Lua coroutines are stackful: `coroutine.yield` can happen anywhere inside
+ * the body, including inside a helper or a Java callback. A transpiler cannot
+ * suspend and resume an ordinary Java call stack, so each coroutine owns a
+ * thread instead. `resume` hands arguments in and waits for the next yield or
+ * the final return; `yield` hands values out and waits for the next resume.
+ * The two one-slot queues are the only shared state, and every transition is
+ * owned by one thread, so the values themselves need no lock.
+ *
+ * Threads are daemons: a suspended coroutine that is never resumed again does
+ * not keep the JVM alive.
+ */
+public final class LuaCoroutine {
+    private static final ThreadLocal<LuaCoroutine> CURRENT =
+            new ThreadLocal<LuaCoroutine>();
+
+    private final LuaFunction body;
+    private final BlockingQueue<Object[]> inbox = new ArrayBlockingQueue<Object[]>(1);
+    private final BlockingQueue<Object[]> outbox = new ArrayBlockingQueue<Object[]>(1);
+
+    private Thread thread;
+    private volatile String state = "suspended";
+    private volatile boolean finished;
+    private volatile boolean closed;
+    private volatile boolean failed;
+    private volatile Object failure;
+
+    public LuaCoroutine(LuaFunction body) {
+        this.body = body;
+    }
+
+    /** The coroutine running on this thread, or null on the main thread. */
+    public static LuaCoroutine current() {
+        return CURRENT.get();
+    }
+
+    public String status() {
+        return CURRENT.get() == this ? "running" : state;
+    }
+
+    /** coroutine.resume(co, ...): {true, values...} or {false, error}. */
+    public Object[] resume(Object[] args) {
+        synchronized (this) {
+            if (finished || closed) {
+                return new Object[] {Boolean.FALSE, "cannot resume dead coroutine"};
+            }
+            if (!"suspended".equals(state)) {
+                return new Object[] {Boolean.FALSE,
+                        "cannot resume non-suspended coroutine"};
+            }
+            failed = false;
+            failure = null;
+            LuaCoroutine parent = CURRENT.get();
+            if (parent != null) {
+                parent.state = "normal";
+            }
+            state = "running";
+            start();
+        }
+        Object[] values;
+        try {
+            inbox.put(args);
+            values = outbox.take();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new Object[] {Boolean.FALSE, "coroutine was interrupted"};
+        } finally {
+            LuaCoroutine me = CURRENT.get();
+            if (me != null && "normal".equals(me.state)) {
+                me.state = "running";
+            }
+        }
+        if (failed) {
+            return new Object[] {Boolean.FALSE, failure};
+        }
+        Object[] out = new Object[values.length + 1];
+        out[0] = Boolean.TRUE;
+        System.arraycopy(values, 0, out, 1, values.length);
+        return out;
+    }
+
+    /** coroutine.yield(...) inside the body; returns the next resume args. */
+    public Object[] yieldValues(Object[] values) {
+        if (closed) {
+            throw new CoroutineClosed();
+        }
+        state = "suspended";
+        try {
+            outbox.put(values);
+            Object[] args = inbox.take();
+            state = "running";
+            if (closed) {
+                throw new CoroutineClosed();
+            }
+            return args;
+        } catch (InterruptedException e) {
+            closed = true;
+            throw new CoroutineClosed();
+        }
+    }
+
+    /** coroutine.close(co): stop a suspended or dead coroutine. */
+    public boolean close() {
+        synchronized (this) {
+            if ("running".equals(state) && CURRENT.get() != this) {
+                return false;
+            }
+            closed = true;
+            finished = true;
+            state = "dead";
+            if (thread != null) {
+                thread.interrupt();
+            }
+        }
+        return true;
+    }
+
+    private void start() {
+        if (thread != null) {
+            return;
+        }
+        thread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                runBody();
+            }
+        }, "lua-coroutine");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private void runBody() {
+        CURRENT.set(this);
+        try {
+            Object[] args = inbox.take();
+            Object[] values;
+            try {
+                values = body.invoke(args);
+            } catch (LuaError e) {
+                fail(e.value);
+                return;
+            } catch (CoroutineClosed e) {
+                finish();
+                return;
+            } catch (RuntimeException e) {
+                fail(String.valueOf(e));
+                return;
+            } catch (StackOverflowError e) {
+                fail("stack overflow");
+                return;
+            }
+            finish();
+            outbox.put(values);
+        } catch (InterruptedException e) {
+            finish();
+        } finally {
+            CURRENT.remove();
+        }
+    }
+
+    private void fail(Object value) {
+        failure = value;
+        failed = true;
+        finish();
+        try {
+            outbox.put(new Object[0]);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void finish() {
+        finished = true;
+        state = "dead";
+    }
+
+    /** Unwinds a closed coroutine; never visible to Lua code. */
+    private static final class CoroutineClosed extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        CoroutineClosed() {
+            super("coroutine closed", null, false, false);
+        }
+    }
+}
+'''
+
+
 RUNTIME_FILES = {
     "LuaRuntime.java": _LUA_RUNTIME.replace("__PATTERN_ENGINE__", _PATTERN),
+    "LuaCoroutine.java": _LUA_COROUTINE,
     "LuaTable.java": _LUA_TABLE,
     "LuaFunction.java": _LUA_FUNCTION,
     "Cell.java": _CELL,

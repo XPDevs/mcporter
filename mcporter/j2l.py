@@ -979,11 +979,12 @@ class J2LStats:
 # ---------------------------------------------------------------------------
 # The Lua runtime shared by the generated modules (`logic/jvm.lua`).
 #
-# Every entry is `name -> (dependencies, lua source)`.  A class file inlines
-# only the helpers it actually uses (guarded by `if jvm.x == nil`), so a class
-# loads standalone in any order and `logic/jvm.lua` is the complete runtime for
-# code that wants to `dofile` it explicitly.  Everything here is Lua 5.1 / LuaJIT
-# safe: no goto, no bitwise operators, no integer division.
+# Every entry is `name -> (dependencies, lua source)`.  `logic/jvm.lua` holds
+# all of them exactly once and every class module loads that one shared table,
+# so a 385-class jar still ships a single copy of the runtime.  (Older output
+# inlined the helpers per class, which made a 660 KB jar 5.5 MB.)  Everything
+# here is Lua 5.1 / LuaJIT safe: no goto, no bitwise operators, no integer
+# division.
 # ---------------------------------------------------------------------------
 _JVM_HELPERS: dict[str, tuple[tuple[str, ...], str]] = {}
 
@@ -1962,7 +1963,12 @@ def _indent(text: str, spaces: int) -> str:
 
 
 def jvm_preamble(needs) -> list[str]:
-    """Lua lines that fetch/create the runtime and inline the needed helpers."""
+    """Lua lines that create the runtime and inline the needed helpers.
+
+    Only used for `class_to_lua(..., inline_runtime=True)`, which produces a
+    class module that works with no other file next to it.  Normal output
+    uses the shared module instead.
+    """
     lines = list(_JVM_CORE_HEAD.splitlines())
     for name in _helper_order(sorted(needs) + list(_CORE_HELPERS)):
         src = _JVM_HELPERS[name][1]
@@ -1970,6 +1976,39 @@ def jvm_preamble(needs) -> list[str]:
         lines.append(_indent(src, 2))
         lines.append("end")
     return lines
+
+
+# Every class module starts with this tiny loader.  It fetches the shared
+# `logic/jvm.lua` table instead of copying the runtime into the file.
+_JVM_LOADER = '''-- Runs on the shared runtime `logic/jvm.lua` (one copy for the whole program).
+local jvm = rawget(_G, "__mcporter_jvm")
+if jvm == nil then
+  local loader = rawget(_G, "__mcporter_load_jvm")
+  if type(loader) == "function" then pcall(loader) end
+  jvm = rawget(_G, "__mcporter_jvm")
+end
+if jvm == nil then
+  pcall(require, "logic.jvm")
+  jvm = rawget(_G, "__mcporter_jvm")
+end
+if jvm == nil and type(debug) == "table" then
+  -- Last resort: load jvm.lua from this file's own folder.  A host can put a
+  -- C frame above the chunk, so check a few stack levels.
+  local slash = string.char(92)
+  for level = 1, 4 do
+    local ok, info = pcall(debug.getinfo, level, "S")
+    local src = ok and info and info.source or ""
+    if src:sub(1, 1) == "@" then
+      local cut = src:find("[/" .. slash .. "][^/" .. slash .. "]*$")
+      if cut then pcall(dofile, src:sub(2, cut - 1) .. "/jvm.lua") end
+      break
+    end
+  end
+  jvm = rawget(_G, "__mcporter_jvm")
+end
+if jvm == nil then
+  error("load logic/jvm.lua before this class module", 0)
+end'''
 
 
 def jvm_module_source() -> str:
@@ -3666,7 +3705,8 @@ def _account(tr: _MethodTranslator, stats: J2LStats) -> None:
         stats.unsupported[k] = stats.unsupported.get(k, 0) + v
 
 
-def class_to_lua(cf: ClassFile, raw: RawClass, stats: J2LStats) -> tuple[str, set[str]]:
+def class_to_lua(cf: ClassFile, raw: RawClass, stats: J2LStats,
+                 inline_runtime: bool = False) -> tuple[str, set[str]]:
     """Translate one parsed class into a standalone Lua module."""
     table = lua_name(cf.this_class.split(".")[-1] or "Class")
     needs: set[str] = set()
@@ -3779,7 +3819,7 @@ def class_to_lua(cf: ClassFile, raw: RawClass, stats: J2LStats) -> tuple[str, se
         clinit_call = [f"pcall({table}.__clinit)"]
 
     lines = list(head) + [""]
-    lines += jvm_preamble(needs)
+    lines += jvm_preamble(needs) if inline_runtime else _JVM_LOADER.splitlines()
     lines += ["", f"local {table} = {{}}"]
     lines.append(f"{table}.__type = {lua_str(cf.this_class)}")
     if cf.super_class:
@@ -3804,7 +3844,8 @@ def class_to_lua(cf: ClassFile, raw: RawClass, stats: J2LStats) -> tuple[str, se
 
 
 def translate_classes(classes: list[tuple[str, bytes]],
-                      stats: Optional[J2LStats] = None) -> dict[str, str]:
+                      stats: Optional[J2LStats] = None,
+                      inline_runtime: bool = False) -> dict[str, str]:
     """Translate many (path, bytes) class files.
 
     Returns a mapping of relative Lua filename -> Lua source.  Malformed class
@@ -3830,7 +3871,7 @@ def translate_classes(classes: list[tuple[str, bytes]],
             i += 1
         used.add(name)
         try:
-            src, _needs = class_to_lua(cf, raw, stats)
+            src, _needs = class_to_lua(cf, raw, stats, inline_runtime)
         except Exception:  # noqa: BLE001
             continue
         files[f"logic/{name}.lua"] = src

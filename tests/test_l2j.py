@@ -213,7 +213,7 @@ class SourceTranslationTest(unittest.TestCase):
     def test_every_translation_ships_the_runtime(self):
         tr = self.translate("return 1\n")
         for name in ("LuaRuntime.java", "LuaTable.java", "LuaFunction.java",
-                     "Cell.java", "LuaError.java"):
+                     "Cell.java", "LuaError.java", "LuaCoroutine.java"):
             self.assertIn(name, tr.files)
 
 
@@ -357,6 +357,139 @@ print(m[1](), m[3]())
                           if n.endswith(".java")],
                        check=True, capture_output=True, timeout=300)
         proc = subprocess.run([JAVA, "-cp", classes, "RunMe"],
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, self.EXPECTED)
+
+
+class CoroutineAndUtf8Test(unittest.TestCase):
+    """Stackful coroutines and the `utf8` library in the Java runtime.
+
+    `coroutine.yield` has to suspend a call stack, which a transpiler cannot
+    do by rewriting; the runtime runs each coroutine on its own thread and
+    hands values across, so these checks are about behaviour, not shape.
+    """
+
+    SOURCE = """
+local co = coroutine.create(function(a, b)
+  print("start", a, b)
+  local x = coroutine.yield(a + b)
+  print("got", x)
+  local y = coroutine.yield(x * 2)
+  print("got", y)
+  return "done", y + 1
+end)
+print(coroutine.status(co))
+print(coroutine.resume(co, 1, 2))
+print(coroutine.status(co))
+print(coroutine.resume(co, 10))
+print(coroutine.resume(co, 20))
+print(coroutine.status(co))
+print(coroutine.resume(co))
+
+local gen = coroutine.wrap(function()
+  for i = 1, 3 do coroutine.yield(i) end
+  return 99
+end)
+print(gen(), gen(), gen(), gen())
+local ok, err = pcall(gen)
+print(ok, err)
+
+local outer = coroutine.create(function()
+  local inner = coroutine.create(function() coroutine.yield("i") end)
+  print(coroutine.resume(inner))
+  coroutine.yield("o")
+end)
+print(coroutine.resume(outer))
+print(coroutine.resume(outer))
+print(coroutine.status(outer))
+
+local bad = coroutine.create(function()
+  local x = nil
+  return x.y
+end)
+print(coroutine.resume(bad))
+print(coroutine.status(bad))
+
+local closed = coroutine.create(function() coroutine.yield(1) end)
+print(coroutine.resume(closed))
+print(coroutine.close(closed))
+print(coroutine.status(closed))
+print(coroutine.resume(closed))
+
+local a, b = coroutine.running()
+print(type(a), b)
+local inside = coroutine.create(function()
+  local t, ismain = coroutine.running()
+  print("inside", type(t), ismain, coroutine.isyieldable())
+end)
+print(coroutine.resume(inside))
+print(coroutine.isyieldable())
+
+print(utf8.len("héllo"), utf8.char(72, 105))
+print(utf8.codepoint("héllo", 1, 2))
+print(utf8.offset("abc", 2), utf8.offset("abc", -1))
+local hex = {}
+for pos, cp in utf8.codes("Ab") do hex[#hex + 1] = pos .. ":" .. cp end
+print(table.concat(hex, ","))
+"""
+
+    EXPECTED = "\n".join([
+        "suspended",
+        "start\t1\t2",
+        "true\t3",
+        "suspended",
+        "got\t10",
+        "true\t20",
+        "got\t20",
+        "true\tdone\t21",
+        "dead",
+        "false\tcannot resume dead coroutine",
+        "1\t2\t3\t99",
+        "false\tcannot resume dead coroutine",
+        "true\ti",
+        "true\to",
+        "true",
+        "dead",
+        "false\tattempt to index a nil value",
+        "dead",
+        "true\t1",
+        "true",
+        "dead",
+        "false\tcannot resume dead coroutine",
+        "nil\ttrue",
+        "inside\tthread\tfalse\ttrue",
+        "true",
+        "false",
+        "5\tHi",
+        "104\t233",
+        "2\t3",
+        "1:65,2:98",
+        "",
+    ])
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="mcporter_co_")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_coroutines_and_utf8_compile_and_run(self):
+        tr = lua_to_java(self.SOURCE, "Coroutines")
+        self.assertEqual(tr.warnings, [])
+        out = os.path.join(self.tmp, "src")
+        os.makedirs(out)
+        for name, source in tr.files.items():
+            with open(os.path.join(out, name), "w", encoding="utf-8") as fh:
+                fh.write(source)
+        self.assertEqual(check_java(out, JAVAC), [])
+        classes = os.path.join(self.tmp, "classes")
+        os.makedirs(classes)
+        subprocess.run([JAVAC, "-encoding", "UTF-8", "-d", classes]
+                       + [os.path.join(out, n) for n in os.listdir(out)
+                          if n.endswith(".java")],
+                       check=True, capture_output=True, timeout=300)
+        proc = subprocess.run([JAVA, "-cp", classes, "Coroutines"],
                               capture_output=True, text=True, timeout=120)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout, self.EXPECTED)

@@ -154,8 +154,7 @@ def _write_lua_tree(files: dict[str, str], outdir: str) -> list[str]:
         ' core.get_modpath(core.get_current_modname())) or "."',
         "local function _load(name) pcall(dofile, _dir .. \"/\" .. name) end",
     ]
-    # The runtime first: each class inlines what it needs, but loading it up
-    # front keeps the shared table complete for code that calls into it.
+    # The shared runtime first: every class module looks it up in _G.
     ordered = (["jvm.lua"] if "jvm.lua" in written else []) + [
         n for n in written if n != "jvm.lua"]
     for name in ordered:

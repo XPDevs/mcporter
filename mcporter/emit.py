@@ -227,10 +227,12 @@ class Emitter:
             self._write(rel, src)
         # a self-contained loader so init.lua can pull the whole tree in
         names = sorted(self.logic)
+        # The shared jvm.lua runtime goes first: every class module fetches it.
+        names.sort(key=lambda rel: (0 if rel.endswith("/jvm.lua") else 1, rel))
         loader = [
-            "-- loads every translated Java class (best-effort reference Lua).",
-            "-- Failures are ignored: the static content port does not depend on",
-            "-- this logic being runnable.",
+            "-- loads the shared JVM runtime, then every translated Java class",
+            "-- (best-effort reference Lua). Failures are ignored: the static",
+            "-- content port does not depend on this logic being runnable.",
             "",
             'local _mp = core.get_modpath(core.get_current_modname()) or "."',
         ]

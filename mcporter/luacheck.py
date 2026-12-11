@@ -32,15 +32,19 @@ def _lex(text: str) -> tuple[list[tuple[str, int]], list[LuaIssue]]:
     line = 1
     word = ""
     word_line = 1
+    # A keyword is only a keyword when it is not a field name: `t.end = 1`,
+    # `t.end2 = 1` and `t:end()` are all valid Lua.
+    field_name = False
     KEYWORDS = {"function", "if", "for", "while", "do", "repeat", "end",
                 "until", "then", "else", "elseif", "return", "local"}
 
     def flush():
-        nonlocal word
+        nonlocal word, field_name
         if word:
-            if word in KEYWORDS:
+            if word in KEYWORDS and not field_name:
                 tokens.append((word, word_line))
             word = ""
+            field_name = False
 
     while i < n:
         c = text[i]
@@ -65,6 +69,7 @@ def _lex(text: str) -> tuple[list[tuple[str, int]], list[LuaIssue]]:
             continue
         if c == "\n":
             flush()
+            field_name = False
             line += 1
             i += 1
             continue
@@ -95,12 +100,18 @@ def _lex(text: str) -> tuple[list[tuple[str, int]], list[LuaIssue]]:
             continue
         if c.isdigit():
             flush()
+            field_name = False
             i += 1
             continue
         # structural punctuation
         flush()
-        if c in "(){}[]":
+        if c in ".:":
+            # `0.5` and `a .. b` are not field accesses.
+            nxt = text[i + 1] if i + 1 < n else ""
+            field_name = not (c == "." and (nxt.isdigit() or nxt == "."))
+        elif c in "(){}[];,":
             tokens.append((c, line))
+            field_name = False
         i += 1
     flush()
     return tokens, issues

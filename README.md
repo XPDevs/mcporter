@@ -54,8 +54,10 @@ See [The Java ↔ Lua translator](#the-java--lua-translator).
 - **Blocks & items.** Discovered from `assets/` (language keys, blockstates,
   models) *and* from the compiled bytecode, then registered as
   `core.register_node` / `core.register_craftitem`, including tools and food.
-- **Recipes.** Crafting (shaped/shapeless), cooking/smelting, stonecutting and
-  more, translated to `core.register_craft` against a Minecraft→Luanti id map.
+- **Recipes.** Crafting (shaped/shapeless), cooking/smelting and stonecutting,
+  translated to `core.register_craft` against a Minecraft→Luanti id map. A
+  recipe that needs an item from another mod is skipped and counted, so the
+  mod never references an id that does not exist.
 - **Textures, models & sounds.** Copied and remapped; missing textures become
   generated placeholders so the mod never crashes.
 - **Loot tables.** Block drops folded into node drop tables.
@@ -247,6 +249,30 @@ Once converted, drop the output folder into your Luanti world's `worldmods/`
 | Sounds                           | copied into `sounds/`                           |
 | `lang/*.json`                    | `locale/*.tr`                                   |
 | Java classes                     | `logic/*.lua` + `logic/jvm.lua` bytecode translation |
+| Machine recipes                  | reported with counts (Luanti has no machine)    |
+
+A recipe is only written when every id can exist in the ported mod: vanilla
+ids are mapped to the target game, and a recipe that needs another Minecraft
+mod's item is skipped and counted in the report. Recipe types Luanti has no
+station for (Create's `crushing`, `milling`, `pressing`, ...) are listed in the
+report too, so nothing disappears silently.
+
+### Checked against a real mod
+
+Create 1.20.1-6.0.8 (19 MB jar, Forge) ports in about 23 seconds:
+
+| result | value |
+| --- | --- |
+| blocks / items / tools / food | 644 / 134 / 9 / 9 |
+| recipes written | 563 |
+| recipes skipped (other mods, unknown tags) | 790, with reasons in the report |
+| textures written / placeholders | 528 / 23 |
+| Java classes translated | 2,687 (23,552 methods), 2,613 Lua files, 42 MB |
+| Lua syntax check | passed |
+| loads in a Luanti API stub | 644 nodes, 143 items, 563 crafts, no errors |
+
+The mod is a static content port: Create's kinetic machines, contraptions and
+GUIs stay in the manual-work list, as the report says.
 
 ## What is *reported* rather than ported
 

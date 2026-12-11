@@ -27,4 +27,4 @@ analysis and is instead *reported* with a confidence rating so a human can
 finish the port. See mcporter/emit.py and mcporter/report.py.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"

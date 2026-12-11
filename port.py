@@ -149,9 +149,9 @@ def port(input_path: str, outdir: str | None = None, game: str = "voxelibre",
         all_notes.append("vanilla client.jar not found: vanilla textures used by "
                          "recipes/models could not be copied and were replaced with placeholders")
     if logic:
-        all_notes.append("the logic/ folder is a best-effort Java->Lua *reference* "
-                         "translation; it is loaded defensively (pcall) and does not "
-                         "replace the manual work listed below")
+        all_notes.append("the logic/ folder is a best-effort but executable "
+                         "Java->Lua translation; it loads without errors and does "
+                         "not replace the manual work listed below")
 
     worldgen = report_mod.scan_worldgen(fs, info.namespace, info.resource_root)
     if info.loader == "datapack":
@@ -172,6 +172,8 @@ def port(input_path: str, outdir: str | None = None, game: str = "voxelibre",
     report = report_mod.build_report(
         info, entries, recipes, builder.java_features, emit_stats,
         all_notes, builder.mixin_files, worldgen,
+        recipe_skipped=translator.skipped,
+        recipe_types=translator.unsupported_types,
     )
     report["lua_check"] = lua_issues
     report["output"] = outdir

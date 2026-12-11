@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mcporter"
-version = "0.3.0"
+version = "0.3.1"
 description = "Translate Minecraft Java mods into Luanti mods, and translate Java bytecode to Lua or Lua source to Java (pure Python, no dependencies)."
 readme = "README.md"
 requires-python = ">=3.10"

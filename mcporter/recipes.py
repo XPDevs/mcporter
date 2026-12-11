@@ -152,6 +152,28 @@ class RecipeTranslator:
         self.mapper = mapper
         self.vanilla = vanilla
         self.resource_root = resource_root or ""
+        # Why recipes were dropped, for the report.  A recipe that points at
+        # another mod's item cannot work in a standalone Luanti mod, and an
+        # unknown id would make the game log warnings, so those are skipped.
+        self.skipped: dict[str, int] = {}
+        # Recipe types Luanti has no station for (Create machines, custom
+        # processors, ...).  Counted so the report says what was left out.
+        self.unsupported_types: dict[str, int] = {}
+
+    def _skip(self, reason: str) -> None:
+        reason = reason.strip() or "unknown"
+        self.skipped[reason] = self.skipped.get(reason, 0) + 1
+
+    def _map(self, ident, allow_group: bool = True):
+        """Map one id, refusing items that only exist in another Minecraft mod."""
+        mapped, note = self.mapper.map_ident(ident, allow_group)
+        if not mapped:
+            self._skip(note)
+            return None, note
+        if note.startswith("external mod"):
+            self._skip(note)
+            return None, note
+        return mapped, note
 
     def translate_all(self) -> list[TranslatedRecipe]:
         out: list[TranslatedRecipe] = []
@@ -192,20 +214,24 @@ class RecipeTranslator:
             "crafting_special_*": lambda r, p: None,
         }.get(rtype)
         if handler is None:
+            key = rtype or "(missing type)"
+            self.unsupported_types[key] = self.unsupported_types.get(key, 0) + 1
             return None
         return handler(rec, path)
 
     def _result(self, rec: dict) -> tuple[Optional[str], int, str]:
         res = rec.get("result")
         if isinstance(res, str):
-            return res, 1, ""
+            mapped, note = self._map(res)
+            return mapped, 1, note
         if isinstance(res, dict):
             rid = res.get("item") or res.get("id") or res.get("result")
             count = int(res.get("count", 1))
             if isinstance(rid, dict):
                 rid = rid.get("item") or rid.get("id")
-            mapped, note = self.mapper.map_ident(rid)
+            mapped, note = self._map(rid)
             return mapped, count, note
+        self._skip("no result")
         return None, 1, "no result"
 
     def _shaped(self, rec: dict, path: str) -> Optional[TranslatedRecipe]:
@@ -218,7 +244,7 @@ class RecipeTranslator:
         cmap: dict[str, str] = {}
         for ch, ing in key.items():
             ident = self._ing_ident(ing)
-            mapped, _ = self.mapper.map_ident(ident)
+            mapped, _ = self._map(ident)
             if mapped:
                 cmap[ch] = mapped
         grid = []
@@ -240,7 +266,7 @@ class RecipeTranslator:
             items = [x for sub in items for x in (sub if isinstance(sub, list) else [sub])]
         mapped = []
         for ident in items:
-            m, _ = self.mapper.map_ident(ident)
+            m, _ = self._map(ident)
             if m:
                 mapped.append(m)
         if not mapped:
@@ -251,7 +277,7 @@ class RecipeTranslator:
     def _cooking(self, rec: dict, path: str, kind: str) -> Optional[TranslatedRecipe]:
         out_id, count, note = self._result(rec)
         ing = self._ing_ident(rec.get("ingredient"))
-        mapped, _ = self.mapper.map_ident(ing)
+        mapped, _ = self._map(ing)
         if not out_id or not mapped:
             return None
         ticks = rec.get("cookingtime", rec.get("cooktime", 200))
@@ -267,26 +293,30 @@ class RecipeTranslator:
     def _stonecutting(self, rec: dict, path: str) -> Optional[TranslatedRecipe]:
         out_id, count, note = self._result(rec)
         ing = self._ing_ident(rec.get("ingredient"))
-        mapped, _ = self.mapper.map_ident(ing)
+        mapped, _ = self._map(ing)
         if not out_id or not mapped:
             return None
         lua = {"type": "shapeless", "output": _out(out_id, count), "recipe": [mapped]}
-        return TranslatedRecipe("stonecutting(approx)", lua, path,
-                                "stonecutting approximated as shapeless: " + note)
+        why = "stonecutting approximated as shapeless"
+        if note:
+            why += ": " + note
+        return TranslatedRecipe("stonecutting(approx)", lua, path, why)
 
     def _smithing(self, rec: dict, path: str) -> Optional[TranslatedRecipe]:
         out_id, count, note = self._result(rec)
         parts = []
         for key in ("base", "addition", "template"):
             if key in rec:
-                m, _ = self.mapper.map_ident(self._ing_ident(rec[key]))
+                m, _ = self._map(self._ing_ident(rec[key]))
                 if m and m not in parts:
                     parts.append(m)
         if not out_id or not parts:
             return None
         lua = {"type": "shapeless", "output": _out(out_id, count), "recipe": parts}
-        return TranslatedRecipe("smithing(approx)", lua, path,
-                                "smithing approximated as shapeless: " + note)
+        why = "smithing approximated as shapeless"
+        if note:
+            why += ": " + note
+        return TranslatedRecipe("smithing(approx)", lua, path, why)
 
     @staticmethod
     def _ing_ident(ing) -> Optional[str]:

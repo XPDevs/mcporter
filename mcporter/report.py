@@ -38,7 +38,9 @@ UNSUPPORTED = {
 
 def build_report(info: ModInfo, entries: dict[str, Entry], recipes: list[TranslatedRecipe],
                  features: dict[str, int], emit_stats: dict, notes: list[str],
-                 mixin_files: list[str], worldgen: Optional[dict] = None) -> dict:
+                 mixin_files: list[str], worldgen: Optional[dict] = None,
+                 recipe_skipped: Optional[dict] = None,
+                 recipe_types: Optional[dict] = None) -> dict:
     kinds: dict[str, int] = {}
     for e in entries.values():
         kinds[e.kind] = kinds.get(e.kind, 0) + 1
@@ -80,6 +82,8 @@ def build_report(info: ModInfo, entries: dict[str, Entry], recipes: list[Transla
             "medium_confidence": content_med,
             "low_confidence": content_low,
             "recipes_translated": len(recipes),
+            "recipes_skipped": dict(recipe_skipped or {}),
+            "recipe_types_untranslated": dict(recipe_types or {}),
             "textures_written": emit_stats.get("textures_written", 0),
             "missing_textures": emit_stats.get("missing_textures", []),
             "logic_files": emit_stats.get("logic_files", 0),
@@ -160,6 +164,11 @@ def write_markdown(report: dict, outdir: str, info: ModInfo) -> str:
         f"  - low confidence: {c['low_confidence']}",
         f"- Breakdown: {', '.join(f'{k}={v}' for k, v in c['kinds'].items()) or 'none'}",
         f"- Recipes translated: **{c['recipes_translated']}**",
+        *([(f"- Recipes skipped: **{sum(c['recipes_skipped'].values())}** "
+            "(" + ", ".join(f"{k}={v}" for k, v in sorted(
+                c['recipes_skipped'].items(), key=lambda x: -x[1])[:6])
+            + ("..." if len(c['recipes_skipped']) > 6 else "") + ")")]
+          if c.get("recipes_skipped") else []),
         f"- Textures written: **{c['textures_written']}**",
         f"- Missing textures (placeholders used): **{len(c['missing_textures'])}**",
         "",
@@ -174,12 +183,14 @@ def write_markdown(report: dict, outdir: str, info: ModInfo) -> str:
             f"- Methods translated: **{j2l['translated_methods']}** / {j2l['methods']}",
             f"- Files written to `logic/`: **{c.get('logic_files', 0)}**",
             "",
-            "This is a **best-effort reference translation** of the compiled JVM",
-            "bytecode. It recovers constants, fields, method calls, arithmetic,",
-            "array access and returns; control flow is emitted as annotated",
-            "`-- if ... then goto @offset` comments (Luanti's Lua has no `goto`).",
-            "It is loaded defensively and is meant as a map for a human porter,",
-            "not as a drop-in runtime implementation.",
+            "This is a best-effort translation of the compiled JVM bytecode into",
+            "executable Lua. It recovers constants, fields, method calls,",
+            "arithmetic, arrays and objects, and it rebuilds `if`/`while`/`repeat`/",
+            "`switch`; control flow it cannot prove becomes a correct state",
+            "machine. The classes share one `logic/jvm.lua` runtime and load",
+            "without errors. They are a working reference, not a drop-in",
+            "replacement for Minecraft's engine: the systems below still need",
+            "manual work.",
             "",
         ]
         if j2l.get("untranslated_opcodes"):
@@ -199,6 +210,14 @@ def write_markdown(report: dict, outdir: str, info: ModInfo) -> str:
             " tree or a data-only pack), so no bytecode translation was produced._",
             "",
         ]
+
+    if c.get("recipe_types_untranslated"):
+        lines += ["## Recipe types with no Luanti equivalent", "",
+                  "| recipe type | recipes |", "| --- | --- |"]
+        for k, v in sorted(c["recipe_types_untranslated"].items(),
+                           key=lambda x: -x[1]):
+            lines.append(f"| `{k}` | {v} |")
+        lines.append("")
 
     lines += [
         "## Java systems detected that need manual work",

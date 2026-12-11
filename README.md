@@ -1,6 +1,6 @@
 # mcporter
 
-**Translate Minecraft: Java Edition mods into playable [Luanti](https://www.luanti.org/) mods, from scratch, in pure Python, with zero dependencies.**
+**Translate Minecraft: Java Edition mods into playable [Luanti](https://www.luanti.org/) mods — and translate Java bytecode into Lua, or Lua source into Java, in both directions — from scratch, in pure Python, with zero dependencies.**
 
 `mcporter` reads any Minecraft Java mod (Fabric, Quilt, Forge, NeoForge, legacy
 Forge, LiteLoader, datapacks, resource packs and Bedrock packs). It figures out
@@ -12,9 +12,18 @@ recovered from *data* (blocks, items, recipes, textures, models, sounds,
 translations, loot) is ported automatically, and everything that needs the
 Java runtime (entities, GUIs, networking, rendering, mixins) is **reported**
 with a confidence rating so a human can finish the job. On top of that it
-produces a best-effort **Java bytecode → Lua reference translation** of the
-mod's own classes, so you can see and reuse the original logic. See
-[What gets ported](#what-gets-ported).
+**translates the mod's own Java classes into Lua**, so you can see and reuse
+the original logic. See [What gets ported](#what-gets-ported).
+
+The same translator also works as a **standalone Java ↔ Lua tool for any
+code**, not only Minecraft mods:
+
+```bash
+python3 translate.py java2lua SomeClass.class -o out/       # JVM bytecode -> Lua
+python3 translate.py lua2java script.lua -o out/ --run      # Lua source  -> Java
+```
+
+See [The Java ↔ Lua translator](#the-java--lua-translator).
 
 > **WARNING. READ BEFORE YOU SHARE ANYTHING**
 >
@@ -52,7 +61,19 @@ mod's own classes, so you can see and reuse the original logic. See
 - **Loot tables.** Block drops folded into node drop tables.
 - **Translations.** Every shipped locale becomes a Luanti `locale/*.tr`.
 - **Java → Lua translator.** A full JVM class-file parser and bytecode
-  decoder that emits readable Lua for the mod's own classes.
+  decoder, CFG builder and control-flow structurer. It emits real `if` /
+  `while` / `switch` Lua where the shape is provable, a correct state machine
+  where it is not, plus `logic/jvm.lua` with the JVM semantics the code needs
+  (0-based bounds-checked arrays, integer division, `StringBuilder`, boxing,
+  `try/catch`, lambdas).
+- **Lua → Java translator.** A full Lua 5.1–5.4 lexer and parser and an
+  emitter that produces self-contained Java 8 sources with Lua semantics
+  (`Cell`-boxed locals so closures share upvalues, `Object[]` multiple returns,
+  metatables, a Lua pattern engine, `goto` state machines). Compile and run it
+  with one flag.
+- **One CLI for both directions.** `translate.py` converts a `.class`, a jar,
+  a folder of classes, a `.lua` file or a whole folder of Lua — not just the
+  shapes the test-suite uses.
 - **Targets your installed game.** Detects VoxeLibre / MineClone / Minetest
   Game on Linux, macOS and Windows (including Flatpak and Snap) and adapts the
   generated ids and dependencies.
@@ -72,6 +93,10 @@ mod's own classes, so you can see and reuse the original logic. See
   `./minecraft/client.jar`, then the `MC_CLIENT_JAR` environment variable, then
   falls back to placeholders.
 - Luanti is only needed to *play* the output, not to convert.
+- A **JDK** (`javac` / `java`) is optional and only used by
+  `translate.py lua2java --compile` / `--run`. A **Lua interpreter** (Lua 5.1 –
+  5.5, or the `lupa` Python package) is optional and only used to run the
+  translated Lua in the tests.
 
 ## Install / run
 
@@ -155,6 +180,54 @@ mcporter <input...> [options]
 ./run.sh SomeMod.jar -y --game mtg
 ```
 
+### Translating plain Java and Lua
+
+`translate.py` is the standalone tool. It does not care about Minecraft: any
+class file or any Lua script is a valid input.
+
+```
+mcporter translate java2lua <input...> [options]
+  input                 a .class file, a .jar/.zip, or a folder of classes
+
+  -o, --out DIR         output folder (default: <input>_lua, in the cwd)
+  --check               run the built-in Lua syntax check on every output file
+  --strict              exit non-zero when an opcode could not be translated
+  --max-classes N       stop after N classes (default: 6000)
+  --json                print a machine-readable summary
+  --quiet               print errors only
+
+mcporter translate lua2java <input...> [options]
+  input                 a .lua file or a folder of Lua files
+
+  -o, --out DIR         output folder (default: <input>_java, in the cwd)
+  --class-name NAME     Java class name for a single input file
+  --package PKG         Java package for the classes and the runtime
+  --compile             compile the generated Java with javac
+  --run                 compile and run the generated program
+  --strict              exit non-zero when a lossy conversion is reported
+  --json                print a machine-readable summary
+  --quiet               print errors only
+```
+
+`j2l` and `l2j` are accepted as short aliases for the two subcommands.
+
+```bash
+# one compiled class -> Demo.lua + jvm.lua + init.lua
+python3 translate.py java2lua build/classes/Demo.class
+
+# every class inside a mod jar, with a syntax check
+python3 translate.py java2lua ~/mods/SomeMod.jar --check
+
+# a whole folder of classes
+python3 translate.py java2lua build/classes -o my_lua
+
+# one Lua script -> Java 8 sources, then compile and run
+python3 translate.py lua2java tools/build.lua --run
+
+# a folder of Lua, in a Java package, compiled only
+python3 translate.py lua2java scripts/ -o out/java --package com.example --compile
+```
+
 Once converted, drop the output folder into your Luanti world's `worldmods/`
 (or the global `mods/`) directory and enable it, or let `--install` do it.
 
@@ -171,7 +244,7 @@ Once converted, drop the output folder into your Luanti world's `worldmods/`
 | Textures / models                | copied + remapped (placeholders if missing)     |
 | Sounds                           | copied into `sounds/`                           |
 | `lang/*.json`                    | `locale/*.tr`                                   |
-| Java classes                     | `logic/*.lua` best-effort reference translation |
+| Java classes                     | `logic/*.lua` + `logic/jvm.lua` bytecode translation |
 
 ## What is *reported* rather than ported
 
@@ -186,33 +259,162 @@ confidence rating and a reason. They are the manual work:
 - complex redstone and tick logic;
 - datapack worldgen / structures.
 
-## The Java → Lua translator
+## The Java ↔ Lua translator
 
-`mcporter/j2l.py` parses the JVM class file format (constant pool, methods,
-the `Code` attribute) and decodes bytecode into a small symbolic stack machine,
-then prints Lua. It recovers:
+Two real translators, one command. Neither side is reduced to a common sub-set:
+each keeps the semantics of its own language and maps them onto the other, so
+the result actually runs.
 
-- constants, local loads/stores;
-- `static`/instance field access;
-- `invokestatic` / `invokevirtual` / `invokespecial` / `invokeinterface`;
-- arithmetic and the `bit` library for integer bit-ops;
-- array creation, loads and stores;
-- returns and comparisons (as annotated `goto` comments).
+### Java → Lua
 
-Because Luanti's Lua has no `goto`, branches are emitted as comments:
+Input: a `.class` file, a `.jar`/`.zip` (all classes inside), or a folder of
+classes. Output: one readable Lua module per class, `jvm.lua` (the shared
+runtime) and `init.lua` (a loader that works as a Luanti `init.lua` or with
+plain `dofile`).
 
-```lua
--- if v6:hasNext() == 0 then goto @42 end
+| Stage | What happens |
+| --- | --- |
+| Class file | Constant pool (including `MethodHandle`, `Dynamic`, `InvokeDynamic`, `BootstrapMethods`), fields, methods, `Code`, exception table, line numbers |
+| Bytecode | Complete decoder: every opcode, `wide`, `tableswitch`/`lookupswitch`, `multianewarray`, `invokedynamic`, `jsr`/`ret` |
+| Values | A precedented expression IR, so the output reads `v1 + v2 * 2`, not `((v1) + ((v2) * (2)))` |
+| Control flow | CFG → dominators and post-dominators → `if`/`elseif`/`else`, `while`, `repeat`, `break`, structured `switch`. When a graph is irreducible it emits a **correct state machine**, never a comment-only stub |
+| JVM semantics | 32-bit `intdiv`/`intrem`, shifts, narrowing casts, `f2i` saturation, 0-based **bounds-checked** arrays, Java booleans, `StringBuilder`, `Math`, boxed types, `String` methods, `try/catch` via `pcall`, `invokedynamic` lambdas and method references |
+| Runtime | `jvm.lua` is Lua 5.1 / LuaJIT safe (no `goto`, no bitwise operators, no `//`), because that is what Luanti ships |
+
+Example. This Java:
+
+```java
+public int sumTo(int n) {
+    int s = 0;
+    for (int i = 1; i <= n; i++) { s += i; }
+    return s;
+}
 ```
 
-The result is **not** a drop-in runtime implementation. It is a readable map
-of the original logic that loads defensively (`pcall`) and never breaks the
-data port. If a class fails to translate, it is skipped silently.
+becomes this Lua (real output):
+
+```lua
+function Demo:sumTo(v1)
+  local v2, v3
+  v2 = 0
+  v3 = 1
+  while true do
+    if v3 > v1 then break end
+    v2 = v2 + v3
+    v3 = v3 + 1
+  end
+  return v2
+end
+```
+
+Methods the structurer cannot prove are emitted as a dispatch loop over basic
+blocks, with the operand stack in a table. That output is longer, but it
+executes every instruction, so its result can be compared against the JVM.
+
+### Lua → Java
+
+Input: `.lua` files, Lua 5.1 – 5.4 syntax — long strings and comments, every
+escape, hex floats, `goto`/labels, `<const>`/`<close>`, varargs, multiple
+assignment and returns, numeric and generic `for`, metatables and every
+operator. Output: one Java class per file plus a small self-contained runtime,
+Java 8, no dependencies.
+
+| Lua | Java |
+| --- | --- |
+| `nil`, booleans, numbers, strings | `null`, `Boolean`, `Double`, `String` (all `Object`) |
+| table | `LuaTable` — array part plus hash part, border semantics, insertion-order iteration |
+| function, closure, upvalue | `LuaFunction` plus a `Cell[]` of captured boxes |
+| multiple returns, varargs | `Object[]` |
+| `a and b`, `a or b` | `LuaRuntime.and(a, Supplier)` — short circuit preserved |
+| `#t`, `t .. s`, `==`, `<` | metamethod-aware runtime helpers |
+| metatables | `__index`, `__newindex`, `__call`, `__add` … `__unm`, `__concat`, `__len`, `__eq`, `__lt`, `__le`, `__tostring`, `__metatable`, `__pairs` |
+| `goto` | `continue` for the loop idiom, a labelled `switch (pc)` state machine otherwise |
+| standard library | `string` (with a Lua pattern engine), `table`, `math`, `os`, `io.write`, `pcall`, `xpcall`, `select`, `pairs`, `ipairs`, `next`, `rawget` … |
+
+Every Lua local becomes a `Cell`, so a closure and its parent share the same
+variable, exactly like a Lua upvalue. That is also what makes the `and`/`or`
+`Supplier` lambdas legal Java.
+
+Example. This Lua:
+
+```lua
+local function fact(n)
+  if n <= 1 then return 1 end
+  return n * fact(n - 1)
+end
+```
+
+becomes (abridged):
+
+```java
+private static Object[] fn1(final Cell[] up, final Object[] args) {
+    final Cell n = Cell.of(args.length > 0 ? args[0] : null);
+    if (LuaRuntime.truthy(LuaRuntime.le(n.v, Double.valueOf(1.0)))) {
+        return LuaRuntime.ret(Double.valueOf(1.0));
+    }
+    return LuaRuntime.ret(LuaRuntime.mul(n.v, LuaRuntime.one(
+        LuaRuntime.call(up[0].v, LuaRuntime.args(LuaRuntime.sub(n.v, Double.valueOf(1.0)))))));
+}
+```
+
+Run `translate.py lua2java --compile --run` to get a working Java program and
+compare its output against the original script.
+
+### Fidelity and limits
+
+Both translators are static. They do the whole language, but they cannot
+invent things that do not exist on the other side:
+
+**Java → Lua**
+
+- The output is Lua that reproduces the bytecode, not a restoration of the
+  original Java source. Comments are not recovered (they are not in the class
+  file).
+- Game and engine APIs are not present. Calling a class that was not translated
+  resolves through `jvm.static` / `jvm.invoke_method` and returns `nil`;
+  constructing one returns an empty object. Either way the missing name is
+  recorded in `jvm.missing`, so you can see exactly which Lua adapters to write.
+- `int` arithmetic wraps at 32 bits, like the JVM: `iadd`/`isub`/`imul` use
+  around-32-bit helpers, and `imul` multiplies in 16-bit halves so even
+  `123456789 * 987654321` gives the exact Java result. `long` values above
+  2^53 lose precision on Lua 5.1 / LuaJIT, where every number is a double.
+- A Java `char` is carried as a one-character Lua string (Lua has no character
+  type) and converted to its code unit for arithmetic, int comparisons and
+  `switch`, so `31 * h + s.charAt(i)` hashes match the JVM.
+- Overloads with the same argument count dispatch to the first match.
+- Exception *types* are approximated (pcall plus handler dispatch), so
+  `catch (SpecificException)` may catch a broader error.
+- Reflection, threads, `synchronized` and native methods have no Lua
+  equivalent. They are reported, not faked.
+
+**Lua → Java**
+
+- Numbers are doubles (Lua 5.1 semantics, no integer sub-type).
+- Strings are Java `String`s, so byte-oriented functions count UTF-16 units
+  rather than UTF-8 bytes for non-ASCII text.
+- Every label/goto shape that Lua accepts is lowered to a Java state machine,
+  including labels inside a `repeat` body. A `goto` to a label that does not
+  exist is reported (Lua rejects it too).
+- `local x <close>` is reported; finalisation is not translated.
+- `coroutine`, `require`, `io.open` and the `utf8` library are not implemented
+  in the runtime; calls raise a Lua error at run time. `io.write`, `os.time`,
+  `os.clock`, `os.date` and `os.difftime` are implemented.
+- Runtime error messages have no `file:line:` prefix or stack trace.
+
+### Verifying a translation
+
+- `--check` (Java → Lua) runs the built-in dependency-free Lua checker over
+  every generated file.
+- `--compile` and `--run` (Lua → Java) call `javac` and `java` for you.
+- The test-suite translates real compiled classes, runs the generated Lua with
+  `lupa`, and compiles and executes the generated Java, comparing output with
+  the same program under a real Lua interpreter when one is available.
 
 ## How it works
 
 ```
-port.py                  CLI: input expansion, game detection, orchestration
+port.py                  mod CLI: input expansion, game detection, orchestration
+translate.py             Java <-> Lua CLI (java2lua / lua2java)
 mcporter/
   jarfs.py               virtual filesystem over .jar/.zip/dir/source trees
   detect.py              identify the mod & loader across all metadata formats
@@ -222,7 +424,11 @@ mcporter/
   recipes.py             recipe + tag translation
   loot.py                loot-table -> node drop translation
   classfile.py           JVM .class parser (constant pool, Code attribute)
-  j2l.py                 JVM bytecode decoder -> Lua reference translation
+  j2l.py                 JVM bytecode -> Lua (CFG, structuring, jvm.lua runtime)
+  lua_ast.py             the Lua AST shared by the parser and the emitter
+  luaparse.py            full Lua 5.1-5.4 lexer and parser
+  l2j.py                 Lua AST -> Java 8 sources
+  java_runtime.py        the generated LuaRuntime/LuaTable/Cell/... Java runtime
   emit.py                write the Luanti mod (init/blocks/items/recipes/...)
   report.py              TRANSLATION_REPORT.md + .mcporter_report.json
   luacheck.py            dependency-free Lua syntax sanity check
@@ -234,16 +440,23 @@ mcporter/
 ## Development
 
 ```bash
-# run the test-suite (builds tiny synthetic mods; no network, no assets)
+# run the test-suite (builds tiny synthetic mods and real class files on the
+# fly; no network, no downloaded mods, no assets)
 python3 -m unittest discover -s tests -v
 
+# optional extras that unlock more tests:
+#   pip install lupa      # runs the generated Lua and compares behaviour
+#   a JDK on PATH         # compiles and runs the generated Java
+
 # byte-compile everything
-python3 -m py_compile port.py mcporter/*.py
+python3 -m py_compile port.py translate.py mcporter/*.py
 ```
 
-The tests create minimal Fabric/datapack archives on the fly and assert that
-the full pipeline produces a syntactically valid mod, so no downloaded mods or
-vanilla jars are required.
+The tests create minimal Fabric/datapack archives, real JVM class files,
+Lua source and Java sources on the fly, then check that the full pipeline
+produces structurally valid output. `tests/test_translate_cli.py` also ships
+one 676-byte compiled class as base64, so `java2lua` is covered on machines
+without a JDK.
 
 ## Contributing
 
